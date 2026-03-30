@@ -7,10 +7,10 @@
 import { createHash } from 'node:crypto';
 import { type Content, Type } from '@google/genai';
 import { type BaseLlmClient } from '../core/baseLlmClient.js';
-import { LruCache } from './LruCache.js';
-import { DEFAULT_GEMINI_FLASH_MODEL } from '../config/models.js';
-import { promptIdContext } from './promptIdContext.js';
+import { LRUCache } from 'mnemonist';
+import { getPromptIdWithFallback } from './promptIdContext.js';
 import { debugLogger } from './debugLogger.js';
+import { LlmRole } from '../telemetry/types.js';
 
 const MAX_CACHE_SIZE = 50;
 const GENERATE_JSON_TIMEOUT_MS = 40000; // 40 seconds
@@ -85,7 +85,7 @@ const SearchReplaceEditSchema = {
   required: ['search', 'replace', 'explanation'],
 };
 
-const editCorrectionWithInstructionCache = new LruCache<
+const editCorrectionWithInstructionCache = new LRUCache<
   string,
   SearchReplaceEdit
 >(MAX_CACHE_SIZE);
@@ -108,8 +108,13 @@ async function generateJsonWithTimeout<T>(
         timeoutSignal,
       ]),
     });
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion
     return result as T;
-  } catch (_err) {
+  } catch (err) {
+    debugLogger.debug(
+      '[LLM Edit Fixer] Timeout or error during generateJson',
+      err,
+    );
     // An AbortError will be thrown on timeout.
     // We catch it and return null to signal that the operation timed out.
     return null;
@@ -137,13 +142,7 @@ export async function FixLLMEditWithInstruction(
   baseLlmClient: BaseLlmClient,
   abortSignal: AbortSignal,
 ): Promise<SearchReplaceEdit | null> {
-  let promptId = promptIdContext.getStore();
-  if (!promptId) {
-    promptId = `llm-fixer-fallback-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-    debugLogger.warn(
-      `Could not find promptId in context. This is unexpected. Using a fallback ID: ${promptId}`,
-    );
-  }
+  const promptId = getPromptIdWithFallback('llm-fixer');
 
   const cacheKey = createHash('sha256')
     .update(
@@ -176,13 +175,14 @@ export async function FixLLMEditWithInstruction(
   const result = await generateJsonWithTimeout<SearchReplaceEdit>(
     baseLlmClient,
     {
+      modelConfigKey: { model: 'llm-edit-fixer' },
       contents,
       schema: SearchReplaceEditSchema,
       abortSignal,
-      model: DEFAULT_GEMINI_FLASH_MODEL,
       systemInstruction: EDIT_SYS_PROMPT,
       promptId,
       maxAttempts: 1,
+      role: LlmRole.UTILITY_EDIT_CORRECTOR,
     },
     GENERATE_JSON_TIMEOUT_MS,
   );

@@ -18,7 +18,6 @@ function runPatchCreateComment(args, env = {}) {
   );
   const fullEnv = {
     ...process.env,
-    TEST_MODE: 'true', // Always run in test mode to avoid GitHub API calls
     ...env,
   };
 
@@ -39,18 +38,63 @@ function runPatchCreateComment(args, env = {}) {
 }
 
 describe('patch-create-comment', () => {
-  let originalEnv;
-
   beforeEach(() => {
-    // Save original environment
-    originalEnv = { ...process.env };
+    vi.stubEnv();
+    // Always run in test mode to avoid GitHub API calls
+    vi.stubEnv('TEST_MODE', 'true');
   });
 
   afterEach(() => {
-    // Restore original environment
-    process.env = originalEnv;
     vi.clearAllMocks();
+    vi.unstubAllEnvs();
   });
+
+  describe('Environment flag', () => {
+    it('can be overridden with a flag', () => {
+      vi.stubEnv('ENVIRONMENT', 'dev');
+      const result = runPatchCreateComment(
+        '--original-pr 8655 --exit-code 0 --environment prod --commit abc1234 --channel preview --repository google-gemini/gemini-cli --test',
+      );
+
+      expect(result.success).toBe(true);
+      expect(result.stdout).toContain('🚀 **[Step 2/4] Patch PR Created!**');
+      expect(result.stdout).toContain('Environment**: `prod`');
+    });
+
+    it('reads from the ENVIRONMENT env variable', () => {
+      vi.stubEnv('ENVIRONMENT', 'dev');
+      const result = runPatchCreateComment(
+        '--original-pr 8655 --exit-code 0 --commit abc1234 --channel preview --repository google-gemini/gemini-cli --test',
+      );
+
+      expect(result.success).toBe(true);
+      expect(result.stdout).toContain('🚀 **[Step 2/4] Patch PR Created!**');
+      expect(result.stdout).toContain('Environment**: `dev`');
+    });
+
+    it('fails if the ENVIRONMENT is bogus', () => {
+      vi.stubEnv('ENVIRONMENT', 'totally-bogus');
+      const result = runPatchCreateComment(
+        '--original-pr 8655 --exit-code 0 --commit abc1234 --channel preview --repository google-gemini/gemini-cli --test',
+      );
+
+      expect(result.success).toBe(false);
+      expect(result.stderr).toContain(
+        'Argument: environment, Given: "totally-bogus", Choices: "prod", "dev"',
+      );
+    });
+
+    it('defaults to prod if not specified', () => {
+      const result = runPatchCreateComment(
+        '--original-pr 8655 --exit-code 0 --commit abc1234 --channel preview --repository google-gemini/gemini-cli --test',
+      );
+
+      expect(result.success).toBe(true);
+      expect(result.stdout).toContain('🚀 **[Step 2/4] Patch PR Created!**');
+      expect(result.stdout).toContain('Environment**: `prod`');
+    });
+  });
+
   describe('Environment Variable vs File Reading', () => {
     it('should prefer LOG_CONTENT environment variable over file', () => {
       const result = runPatchCreateComment(
@@ -62,7 +106,7 @@ describe('patch-create-comment', () => {
       );
 
       expect(result.success).toBe(true);
-      expect(result.stdout).toContain('🚀 **Patch PR Created!**');
+      expect(result.stdout).toContain('🚀 **[Step 2/4] Patch PR Created!**');
       expect(result.stdout).toContain('Channel**: `preview`');
       expect(result.stdout).toContain('Commit**: `abc1234`');
     });
@@ -74,7 +118,9 @@ describe('patch-create-comment', () => {
       );
 
       expect(result.success).toBe(true);
-      expect(result.stdout).toContain('❌ **Patch creation failed!**');
+      expect(result.stdout).toContain(
+        '❌ **[Step 2/4] Patch creation failed!**',
+      );
       expect(result.stdout).toContain(
         'There was an error creating the patch release',
       );
@@ -92,7 +138,7 @@ describe('patch-create-comment', () => {
       );
 
       expect(result.success).toBe(true);
-      expect(result.stdout).toContain('🚀 **Patch PR Created!**');
+      expect(result.stdout).toContain('🚀 **[Step 2/4] Patch PR Created!**');
       expect(result.stdout).toContain('Channel**: `stable`');
       expect(result.stdout).toContain('Commit**: `abc1234`');
       expect(result.stdout).not.toContain('⚠️ Status');
@@ -108,7 +154,7 @@ describe('patch-create-comment', () => {
       );
 
       expect(result.success).toBe(true);
-      expect(result.stdout).toContain('🚀 **Patch PR Created!**');
+      expect(result.stdout).toContain('🚀 **[Step 2/4] Patch PR Created!**');
       expect(result.stdout).toContain(
         '⚠️ Status**: Cherry-pick conflicts detected',
       );
@@ -130,7 +176,9 @@ describe('patch-create-comment', () => {
       );
 
       expect(result.success).toBe(true);
-      expect(result.stdout).toContain('ℹ️ **Patch PR already exists!**');
+      expect(result.stdout).toContain(
+        'ℹ️ **[Step 2/4] Patch PR already exists!**',
+      );
       expect(result.stdout).toContain(
         'A patch PR for this change already exists: [#8700](https://github.com/google-gemini/gemini-cli/pull/8700)',
       );
@@ -150,7 +198,7 @@ describe('patch-create-comment', () => {
 
       expect(result.success).toBe(true);
       expect(result.stdout).toContain(
-        'ℹ️ **Patch branch exists but no PR found!**',
+        'ℹ️ **[Step 2/4] Patch branch exists but no PR found!**',
       );
       expect(result.stdout).toContain(
         'Delete the branch: `git branch -D hotfix/v0.5.0-preview.2/preview/cherry-pick-jkl3456`',
@@ -169,7 +217,9 @@ describe('patch-create-comment', () => {
       );
 
       expect(result.success).toBe(true);
-      expect(result.stdout).toContain('❌ **Patch creation failed!**');
+      expect(result.stdout).toContain(
+        '❌ **[Step 2/4] Patch creation failed!**',
+      );
       expect(result.stdout).toContain(
         'There was an error creating the patch release',
       );
@@ -187,7 +237,9 @@ describe('patch-create-comment', () => {
       );
 
       expect(result.success).toBe(true);
-      expect(result.stdout).toContain('❌ **Patch creation failed!**');
+      expect(result.stdout).toContain(
+        '❌ **[Step 2/4] Patch creation failed!**',
+      );
       expect(result.stdout).toContain(
         'There was an error creating the patch release',
       );
@@ -248,7 +300,9 @@ describe('patch-create-comment', () => {
       );
 
       expect(result.success).toBe(true);
-      expect(result.stdout).toContain('❌ **Patch creation failed!**');
+      expect(result.stdout).toContain(
+        '❌ **[Step 2/4] Patch creation failed!**',
+      );
       expect(result.stdout).toContain(
         'There was an error creating the patch release',
       );
@@ -272,7 +326,9 @@ git push origin hotfix/v0.4.1/stable/cherry-pick-abc1234
       );
 
       expect(result.success).toBe(true);
-      expect(result.stdout).toContain('🔒 **GitHub App Permission Issue**');
+      expect(result.stdout).toContain(
+        '🔒 **[Step 2/4] GitHub App Permission Issue**',
+      );
       expect(result.stdout).toContain(
         'Please run these commands manually to create the release branch:',
       );
@@ -295,7 +351,7 @@ git push origin hotfix/v0.4.1/stable/cherry-pick-abc1234
       expect(result.stdout).toContain(
         '🧪 TEST MODE - No API calls will be made',
       );
-      expect(result.stdout).toContain('🚀 **Patch PR Created!**');
+      expect(result.stdout).toContain('🚀 **[Step 2/4] Patch PR Created!**');
     });
 
     it('should generate mock content in test mode for failure', () => {
@@ -304,7 +360,9 @@ git push origin hotfix/v0.4.1/stable/cherry-pick-abc1234
       );
 
       expect(result.success).toBe(true);
-      expect(result.stdout).toContain('❌ **Patch creation failed!**');
+      expect(result.stdout).toContain(
+        '❌ **[Step 2/4] Patch creation failed!**',
+      );
     });
   });
 });

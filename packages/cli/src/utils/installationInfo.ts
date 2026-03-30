@@ -21,6 +21,7 @@ export enum PackageManager {
   BUNX = 'bunx',
   HOMEBREW = 'homebrew',
   NPX = 'npx',
+  BINARY = 'binary',
   UNKNOWN = 'unknown',
 }
 
@@ -33,7 +34,7 @@ export interface InstallationInfo {
 
 export function getInstallationInfo(
   projectRoot: string,
-  isAutoUpdateDisabled: boolean,
+  isAutoUpdateEnabled: boolean,
 ): InstallationInfo {
   const cliPath = process.argv[1];
   if (!cliPath) {
@@ -41,6 +42,16 @@ export function getInstallationInfo(
   }
 
   try {
+    // Check for standalone binary first
+    if (process.env['IS_BINARY'] === 'true') {
+      return {
+        packageManager: PackageManager.BINARY,
+        isGlobal: true,
+        updateMessage:
+          'Running as a standalone binary. Please update by downloading the latest version from GitHub.',
+      };
+    }
+
     // Normalize path separators to forward slashes for consistent matching.
     const realPath = fs.realpathSync(cliPath).replace(/\\/g, '/');
     const normalizedProjectRoot = projectRoot?.replace(/\\/g, '/');
@@ -69,7 +80,10 @@ export function getInstallationInfo(
         updateMessage: 'Running via npx, update not applicable.',
       };
     }
-    if (realPath.includes('/.pnpm/_pnpx')) {
+    if (
+      realPath.includes('/.pnpm/_pnpx') ||
+      realPath.includes('/.cache/pnpm/dlx')
+    ) {
       return {
         packageManager: PackageManager.PNPX,
         isGlobal: false,
@@ -80,16 +94,22 @@ export function getInstallationInfo(
     // Check for Homebrew
     if (process.platform === 'darwin') {
       try {
-        // The package name in homebrew is gemini-cli
-        childProcess.execSync('brew list -1 | grep -q "^gemini-cli$"', {
-          stdio: 'ignore',
-        });
-        return {
-          packageManager: PackageManager.HOMEBREW,
-          isGlobal: true,
-          updateMessage:
-            'Installed via Homebrew. Please update with "brew upgrade".',
-        };
+        const brewPrefix = childProcess
+          .execSync('brew --prefix gemini-cli', {
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'ignore'],
+          })
+          .trim();
+        const brewRealPath = fs.realpathSync(brewPrefix);
+
+        if (realPath.startsWith(brewRealPath)) {
+          return {
+            packageManager: PackageManager.HOMEBREW,
+            isGlobal: true,
+            updateMessage:
+              'Installed via Homebrew. Please update with "brew upgrade gemini-cli".',
+          };
+        }
       } catch (_error) {
         // Brew is not installed or gemini-cli is not installed via brew.
         // Continue to the next check.
@@ -97,15 +117,18 @@ export function getInstallationInfo(
     }
 
     // Check for pnpm
-    if (realPath.includes('/.pnpm/global')) {
+    if (
+      realPath.includes('/.pnpm/global') ||
+      realPath.includes('/.local/share/pnpm')
+    ) {
       const updateCommand = 'pnpm add -g @google/gemini-cli@latest';
       return {
         packageManager: PackageManager.PNPM,
         isGlobal: true,
         updateCommand,
-        updateMessage: isAutoUpdateDisabled
-          ? `Please run ${updateCommand} to update`
-          : 'Installed with pnpm. Attempting to automatically update now...',
+        updateMessage: isAutoUpdateEnabled
+          ? 'Installed with pnpm. Attempting to automatically update now...'
+          : `Please run ${updateCommand} to update`,
       };
     }
 
@@ -116,9 +139,9 @@ export function getInstallationInfo(
         packageManager: PackageManager.YARN,
         isGlobal: true,
         updateCommand,
-        updateMessage: isAutoUpdateDisabled
-          ? `Please run ${updateCommand} to update`
-          : 'Installed with yarn. Attempting to automatically update now...',
+        updateMessage: isAutoUpdateEnabled
+          ? 'Installed with yarn. Attempting to automatically update now...'
+          : `Please run ${updateCommand} to update`,
       };
     }
 
@@ -130,15 +153,15 @@ export function getInstallationInfo(
         updateMessage: 'Running via bunx, update not applicable.',
       };
     }
-    if (realPath.includes('/.bun/bin')) {
+    if (realPath.includes('/.bun/install/global')) {
       const updateCommand = 'bun add -g @google/gemini-cli@latest';
       return {
         packageManager: PackageManager.BUN,
         isGlobal: true,
         updateCommand,
-        updateMessage: isAutoUpdateDisabled
-          ? `Please run ${updateCommand} to update`
-          : 'Installed with bun. Attempting to automatically update now...',
+        updateMessage: isAutoUpdateEnabled
+          ? 'Installed with bun. Attempting to automatically update now...'
+          : `Please run ${updateCommand} to update`,
       };
     }
 
@@ -169,9 +192,9 @@ export function getInstallationInfo(
       packageManager: PackageManager.NPM,
       isGlobal: true,
       updateCommand,
-      updateMessage: isAutoUpdateDisabled
-        ? `Please run ${updateCommand} to update`
-        : 'Installed with npm. Attempting to automatically update now...',
+      updateMessage: isAutoUpdateEnabled
+        ? 'Installed with npm. Attempting to automatically update now...'
+        : `Please run ${updateCommand} to update`,
     };
   } catch (error) {
     debugLogger.log(error);

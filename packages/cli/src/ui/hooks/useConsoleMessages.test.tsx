@@ -8,28 +8,56 @@ import { act, useCallback } from 'react';
 import { vi } from 'vitest';
 import { render } from '../../test-utils/render.js';
 import { useConsoleMessages } from './useConsoleMessages.js';
+import { CoreEvent, type ConsoleLogPayload } from '@google/gemini-cli-core';
+
+// Mock coreEvents
+let consoleLogHandler: ((payload: ConsoleLogPayload) => void) | undefined;
+
+vi.mock('@google/gemini-cli-core', async (importOriginal) => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const actual = (await importOriginal()) as any;
+  return {
+    ...actual,
+    coreEvents: {
+      on: vi.fn((event, handler) => {
+        if (event === CoreEvent.ConsoleLog) {
+          consoleLogHandler = handler;
+        }
+      }),
+      off: vi.fn((event) => {
+        if (event === CoreEvent.ConsoleLog) {
+          consoleLogHandler = undefined;
+        }
+      }),
+      emitConsoleLog: vi.fn(),
+    },
+  };
+});
 
 describe('useConsoleMessages', () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    consoleLogHandler = undefined;
   });
 
   afterEach(() => {
     vi.runOnlyPendingTimers();
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   const useTestableConsoleMessages = () => {
-    const { handleNewMessage, ...rest } = useConsoleMessages();
-    const log = useCallback(
-      (content: string) => handleNewMessage({ type: 'log', content, count: 1 }),
-      [handleNewMessage],
-    );
-    const error = useCallback(
-      (content: string) =>
-        handleNewMessage({ type: 'error', content, count: 1 }),
-      [handleNewMessage],
-    );
+    const { ...rest } = useConsoleMessages();
+    const log = useCallback((content: string) => {
+      if (consoleLogHandler) {
+        consoleLogHandler({ type: 'log', content });
+      }
+    }, []);
+    const error = useCallback((content: string) => {
+      if (consoleLogHandler) {
+        consoleLogHandler({ type: 'error', content });
+      }
+    }, []);
     return {
       ...rest,
       log,
@@ -38,13 +66,13 @@ describe('useConsoleMessages', () => {
     };
   };
 
-  const renderConsoleMessagesHook = () => {
+  const renderConsoleMessagesHook = async () => {
     let hookResult: ReturnType<typeof useTestableConsoleMessages>;
     function TestComponent() {
       hookResult = useTestableConsoleMessages();
       return null;
     }
-    const { unmount } = render(<TestComponent />);
+    const { unmount } = await render(<TestComponent />);
     return {
       result: {
         get current() {
@@ -55,20 +83,20 @@ describe('useConsoleMessages', () => {
     };
   };
 
-  it('should initialize with an empty array of console messages', () => {
-    const { result } = renderConsoleMessagesHook();
+  it('should initialize with an empty array of console messages', async () => {
+    const { result } = await renderConsoleMessagesHook();
     expect(result.current.consoleMessages).toEqual([]);
   });
 
   it('should add a new message when log is called', async () => {
-    const { result } = renderConsoleMessagesHook();
+    const { result } = await renderConsoleMessagesHook();
 
     act(() => {
       result.current.log('Test message');
     });
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(20);
+      await vi.advanceTimersByTimeAsync(60);
     });
 
     expect(result.current.consoleMessages).toEqual([
@@ -77,7 +105,7 @@ describe('useConsoleMessages', () => {
   });
 
   it('should batch and count identical consecutive messages', async () => {
-    const { result } = renderConsoleMessagesHook();
+    const { result } = await renderConsoleMessagesHook();
 
     act(() => {
       result.current.log('Test message');
@@ -86,7 +114,7 @@ describe('useConsoleMessages', () => {
     });
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(20);
+      await vi.advanceTimersByTimeAsync(60);
     });
 
     expect(result.current.consoleMessages).toEqual([
@@ -95,7 +123,7 @@ describe('useConsoleMessages', () => {
   });
 
   it('should not batch different messages', async () => {
-    const { result } = renderConsoleMessagesHook();
+    const { result } = await renderConsoleMessagesHook();
 
     act(() => {
       result.current.log('First message');
@@ -103,7 +131,7 @@ describe('useConsoleMessages', () => {
     });
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(20);
+      await vi.advanceTimersByTimeAsync(60);
     });
 
     expect(result.current.consoleMessages).toEqual([
@@ -113,14 +141,14 @@ describe('useConsoleMessages', () => {
   });
 
   it('should clear all messages when clearConsoleMessages is called', async () => {
-    const { result } = renderConsoleMessagesHook();
+    const { result } = await renderConsoleMessagesHook();
 
     act(() => {
       result.current.log('A message');
     });
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(20);
+      await vi.advanceTimersByTimeAsync(60);
     });
 
     expect(result.current.consoleMessages).toHaveLength(1);
@@ -132,8 +160,8 @@ describe('useConsoleMessages', () => {
     expect(result.current.consoleMessages).toHaveLength(0);
   });
 
-  it('should clear the pending timeout when clearConsoleMessages is called', () => {
-    const { result } = renderConsoleMessagesHook();
+  it('should clear the pending timeout when clearConsoleMessages is called', async () => {
+    const { result } = await renderConsoleMessagesHook();
     const clearTimeoutSpy = vi.spyOn(global, 'clearTimeout');
 
     act(() => {
@@ -145,11 +173,11 @@ describe('useConsoleMessages', () => {
     });
 
     expect(clearTimeoutSpy).toHaveBeenCalled();
-    clearTimeoutSpy.mockRestore();
+    // clearTimeoutSpy.mockRestore() is handled by afterEach restoreAllMocks
   });
 
-  it('should clean up the timeout on unmount', () => {
-    const { result, unmount } = renderConsoleMessagesHook();
+  it('should clean up the timeout on unmount', async () => {
+    const { result, unmount } = await renderConsoleMessagesHook();
     const clearTimeoutSpy = vi.spyOn(global, 'clearTimeout');
 
     act(() => {
@@ -159,6 +187,5 @@ describe('useConsoleMessages', () => {
     unmount();
 
     expect(clearTimeoutSpy).toHaveBeenCalled();
-    clearTimeoutSpy.mockRestore();
   });
 });

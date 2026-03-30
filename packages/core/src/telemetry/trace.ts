@@ -12,9 +12,54 @@ import {
   type SpanOptions,
 } from '@opentelemetry/api';
 import { safeJsonStringify } from '../utils/safeJsonStringify.js';
+import {
+  type GeminiCliOperation,
+  GEN_AI_AGENT_DESCRIPTION,
+  GEN_AI_AGENT_NAME,
+  GEN_AI_CONVERSATION_ID,
+  GEN_AI_INPUT_MESSAGES,
+  GEN_AI_OPERATION_NAME,
+  GEN_AI_OUTPUT_MESSAGES,
+  SERVICE_DESCRIPTION,
+  SERVICE_NAME,
+} from './constants.js';
+import { sessionId } from '../utils/session.js';
+
+import { truncateString } from '../utils/textUtils.js';
 
 const TRACER_NAME = 'gemini-cli';
 const TRACER_VERSION = 'v1';
+
+export function truncateForTelemetry(
+  value: unknown,
+  maxLength: number = 10000,
+): AttributeValue | undefined {
+  if (typeof value === 'string') {
+    return truncateString(
+      value,
+      maxLength,
+      `...[TRUNCATED: original length ${value.length}]`,
+    );
+  }
+  if (typeof value === 'object' && value !== null) {
+    const stringified = safeJsonStringify(value);
+    return truncateString(
+      stringified,
+      maxLength,
+      `...[TRUNCATED: original length ${stringified.length}]`,
+    );
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return value;
+  }
+  return undefined;
+}
+
+function isAsyncIterable<T>(value: T): value is T & AsyncIterable<unknown> {
+  return (
+    typeof value === 'object' && value !== null && Symbol.asyncIterator in value
+  );
+}
 
 /**
  * Metadata for a span.
@@ -51,89 +96,96 @@ export interface SpanMetadata {
  * @returns The result of the function.
  */
 export async function runInDevTraceSpan<R>(
-  opts: SpanOptions & { name: string; noAutoEnd?: boolean },
-  fn: ({
-    metadata,
-  }: {
-    metadata: SpanMetadata;
-    endSpan: () => void;
-  }) => Promise<R>,
+  opts: SpanOptions & { operation: GeminiCliOperation; logPrompts?: boolean },
+  fn: ({ metadata }: { metadata: SpanMetadata }) => Promise<R>,
 ): Promise<R> {
-  const { name: spanName, noAutoEnd, ...restOfSpanOpts } = opts;
-  if (process.env['GEMINI_DEV_TRACING'] !== 'true') {
-    // If GEMINI_DEV_TRACING env var not set, we do not trace.
-    return await fn({
-      metadata: {
-        name: spanName,
-        attributes: {},
-      },
-      endSpan: () => {
-        // noop
-      },
-    });
-  }
+  const { operation, logPrompts, ...restOfSpanOpts } = opts;
 
   const tracer = trace.getTracer(TRACER_NAME, TRACER_VERSION);
-  return await tracer.startActiveSpan(
-    opts.name,
-    restOfSpanOpts,
-    async (span) => {
-      const meta: SpanMetadata = {
-        name: spanName,
-        attributes: {},
-      };
-      const endSpan = () => {
-        try {
+  return tracer.startActiveSpan(operation, restOfSpanOpts, async (span) => {
+    const meta: SpanMetadata = {
+      name: operation,
+      attributes: {
+        [GEN_AI_OPERATION_NAME]: operation,
+        [GEN_AI_AGENT_NAME]: SERVICE_NAME,
+        [GEN_AI_AGENT_DESCRIPTION]: SERVICE_DESCRIPTION,
+        [GEN_AI_CONVERSATION_ID]: sessionId,
+      },
+    };
+    const endSpan = () => {
+      try {
+        if (logPrompts !== false) {
           if (meta.input !== undefined) {
-            span.setAttribute('input-json', safeJsonStringify(meta.input));
+            const truncated = truncateForTelemetry(meta.input);
+            if (truncated !== undefined) {
+              span.setAttribute(GEN_AI_INPUT_MESSAGES, truncated);
+            }
           }
           if (meta.output !== undefined) {
-            span.setAttribute('output-json', safeJsonStringify(meta.output));
-          }
-          for (const [key, value] of Object.entries(meta.attributes)) {
-            span.setAttribute(key, value as AttributeValue);
-          }
-          if (meta.error) {
-            span.setStatus({
-              code: SpanStatusCode.ERROR,
-              message: getErrorMessage(meta.error),
-            });
-            if (meta.error instanceof Error) {
-              span.recordException(meta.error);
+            const truncated = truncateForTelemetry(meta.output);
+            if (truncated !== undefined) {
+              span.setAttribute(GEN_AI_OUTPUT_MESSAGES, truncated);
             }
-          } else {
-            span.setStatus({ code: SpanStatusCode.OK });
           }
-        } catch (e) {
-          // Log the error but don't rethrow, to ensure span.end() is called.
-          diag.error('Error setting span attributes in endSpan', e);
+        }
+        for (const [key, value] of Object.entries(meta.attributes)) {
+          const truncated = truncateForTelemetry(value);
+          if (truncated !== undefined) {
+            span.setAttribute(key, truncated);
+          }
+        }
+        if (meta.error) {
           span.setStatus({
             code: SpanStatusCode.ERROR,
-            message: `Error in endSpan: ${getErrorMessage(e)}`,
+            message: getErrorMessage(meta.error),
           });
-        } finally {
-          span.end();
+          if (meta.error instanceof Error) {
+            span.recordException(meta.error);
+          }
+        } else {
+          span.setStatus({ code: SpanStatusCode.OK });
         }
-      };
-      try {
-        return await fn({ metadata: meta, endSpan });
       } catch (e) {
-        meta.error = e;
-        if (noAutoEnd) {
-          // For streaming operations, the delegated endSpan call will not be reached
-          // on an exception, so we must end the span here to prevent a leak.
-          endSpan();
-        }
-        throw e;
+        // Log the error but don't rethrow, to ensure span.end() is called.
+        diag.error('Error setting span attributes in endSpan', e);
+        span.setStatus({
+          code: SpanStatusCode.ERROR,
+          message: `Error in endSpan: ${getErrorMessage(e)}`,
+        });
       } finally {
-        if (!noAutoEnd) {
-          // For non-streaming operations, this ensures the span is always closed,
-          // and if an error occurred, it will be recorded correctly by endSpan.
-          endSpan();
-        }
+        span.end();
       }
-    },
-  );
+    };
+
+    let isStream = false;
+    try {
+      const result = await fn({ metadata: meta });
+
+      if (isAsyncIterable(result)) {
+        isStream = true;
+        const streamWrapper = (async function* () {
+          try {
+            yield* result;
+          } catch (e) {
+            meta.error = e;
+            throw e;
+          } finally {
+            endSpan();
+          }
+        })();
+
+        return Object.assign(streamWrapper, result);
+      }
+      return result;
+    } catch (e) {
+      meta.error = e;
+      throw e;
+    } finally {
+      if (!isStream) {
+        endSpan();
+      }
+    }
+  });
 }
 
 /**
